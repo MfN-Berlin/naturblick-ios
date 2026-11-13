@@ -276,16 +276,18 @@ class ObservationPersistenceController: ObservationProvider {
         try refresh()
     }
 
-    private func importObservations(from observations: [DBObservation]) throws {
+    /// Returns true if observations were imported and the published list needs a refresh.
+    private func importObservations(from observations: [DBObservation]) throws -> Bool {
         guard !observations.isEmpty else {
-            return
+            return false
         }
         let observationSetters = observations.map({ observation in
             observation.settters
         })
-        
+
         try queue.run(DBObservation.D.backendObservation.insertMany(or: .replace, observationSetters))
-        try updateAndRefresh()
+        try update()
+        return true
     }
 
     func truncateObservations() throws {
@@ -293,10 +295,17 @@ class ObservationPersistenceController: ObservationProvider {
     }
     
     func handleChunk(from observations: [DBObservation], ids: [Int64], syncId: Int64?) throws {
+        var needsRefresh = false
         try queue.transaction {
-            try importObservations(from: observations)
+            needsRefresh = try importObservations(from: observations)
             try clearPendingOperations(ids: ids)
             try setSyncId(syncId: syncId)
+        }
+        // refresh() queries the species db once per observation and can take a while.
+        // Running it after the commit keeps the write lock on queue.sqlite3 short, so the app
+        // is not killed with 0xdead10cc when it gets suspended during a sync.
+        if needsRefresh {
+            try refresh()
         }
     }
 
