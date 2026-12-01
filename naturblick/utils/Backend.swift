@@ -38,6 +38,23 @@ struct Chunk {
     }
 }
 
+@MainActor
+private final class SuspensionGuard {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            self?.end()
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 class Backend {
     let downloader: HTTPDownloader
     let local: LocalFileDownloader
@@ -126,6 +143,16 @@ class Backend {
     }
     
     func sync() async throws {
+        // wir starten heir einen "leeren" BackgroundTask, um ein 'suspend' der App zu verzögern, s.d. performSync() noch durchlaufen kann
+        // https://www.avanderlee.com/swift/defer-usage-swift/
+        let suspensionGuard = await SuspensionGuard(name: "naturblick.sync")
+        defer {
+            Task { @MainActor in suspensionGuard.end() }
+        }
+        try await performSync()
+    }
+
+    private func performSync() async throws {
         do {
             if persistence.shouldImportDevices() {
                 let oldDevices = try await self.askForOldDevices(deviceIdentifiers: persistence.getAllDeviceIds())
